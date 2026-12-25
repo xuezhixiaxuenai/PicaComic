@@ -8,7 +8,7 @@ on:
     branches:
       - main
       - master
-      - 'upgrade-*'   # 我们的工作分支（5.1.x 升级线）：push 即自动构建
+      - upgrade-5.1.1   # 我们的工作分支：push 即自动构建
 
 jobs:
   Build_APK:

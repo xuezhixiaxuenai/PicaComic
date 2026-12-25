@@ -2,6 +2,9 @@ name: Build Android APK
 
 run-name: Build Android APK (WebDAV sync fixes)
 
+permissions:
+  contents: write
+
 on:
   workflow_dispatch: {}
   push:
@@ -67,3 +70,52 @@ jobs:
           name: pica-comic-apk-webdav-sync-fix
           path: output/*.apk
           if-no-files-found: error
+
+
+      - name: Publish GitHub Release (latest-build)
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: PicaComic 5.1.1 最新构建
+          prerelease: true
+          overwrite_files: true
+          files: output/*.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Notify by QQ mail
+        if: success()
+        env:
+          QQ_EMAIL: ${{ secrets.QQ_EMAIL }}
+          QQ_SMTP_CODE: ${{ secrets.QQ_SMTP_CODE }}
+          RUN_URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/latest-build
+        run: |
+          if [ -z "$QQ_EMAIL" ] || [ -z "$QQ_SMTP_CODE" ]; then
+            echo "QQ_EMAIL / QQ_SMTP_CODE 未配置，跳过邮件"
+            exit 0
+          fi
+          python3 - <<'PY'
+          import os, smtplib
+          from email.mime.text import MIMEText
+          from email.header import Header
+
+          subject = "PicaComic 构建完成 #" + os.environ.get("GITHUB_RUN_NUMBER", "")
+          body = (
+              "PicaComic 编译完成\n\n"
+              f"分支: {os.environ.get('GITHUB_REF_NAME','')}\n"
+              f"提交: {os.environ.get('GITHUB_SHA','')[:8]}\n"
+              f"运行: {os.environ.get('RUN_URL','')}\n"
+              f"下载: {os.environ.get('RELEASE_URL','')}\n"
+          )
+          msg = MIMEText(body, "plain", "utf-8")
+          msg["Subject"] = Header(subject, "utf-8")
+          msg["From"] = os.environ["QQ_EMAIL"]
+          msg["To"] = os.environ["QQ_EMAIL"]
+          s = smtplib.SMTP_SSL("smtp.qq.com", 465, timeout=30)
+          s.login(os.environ["QQ_EMAIL"], os.environ["QQ_SMTP_CODE"])
+          s.send_message(msg)
+          s.quit()
+          print("邮件已发送")
+          PY

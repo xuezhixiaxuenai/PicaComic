@@ -8,6 +8,8 @@ on:
     branches:
       - main
       - master
+      - upgrade-5.1.1
+      - upgrade-5.0.0
 
 jobs:
   Build_APK:

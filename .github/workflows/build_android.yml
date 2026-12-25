@@ -97,9 +97,33 @@ jobs:
             exit 0
           fi
           python3 - <<'PY'
-          import os, smtplib
+          import os, smtplib, json, urllib.request
           from email.mime.text import MIMEText
           from email.header import Header
+
+          # 官方最新 release 的更新说明
+          ver, notes = "", ""
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/ccbkv/PicaComic/releases/latest",
+                  headers={"User-Agent": "pica-build"})
+              rel = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+              ver = rel.get("tag_name", "")
+              notes = rel.get("body") or ""
+          except Exception as e:
+              notes = "(获取官方更新说明失败: %s)" % e
+
+          # 本分支最近 5 个提交
+          commits = ""
+          try:
+              req = urllib.request.Request(
+                  "https://api.github.com/repos/%s/commits?sha=%s&per_page=5" % (
+                      os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("GITHUB_SHA", "")),
+                  headers={"User-Agent": "pica-build"})
+              cs = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
+              commits = "\n".join("- " + c["commit"]["message"].splitlines()[0] for c in cs)
+          except Exception:
+              commits = ""
 
           subject = "PicaComic 构建完成 #" + os.environ.get("GITHUB_RUN_NUMBER", "")
           body = (
@@ -108,6 +132,8 @@ jobs:
               f"提交: {os.environ.get('GITHUB_SHA','')[:8]}\n"
               f"运行: {os.environ.get('RUN_URL','')}\n"
               f"下载: {os.environ.get('RELEASE_URL','')}\n"
+              "\n===== 本次构建最近提交 =====\n" + commits + "\n"
+              "\n===== 官方最新版 " + ver + " 更新说明 =====\n" + notes + "\n"
           )
           msg = MIMEText(body, "plain", "utf-8")
           msg["Subject"] = Header(subject, "utf-8")
@@ -118,4 +144,5 @@ jobs:
           s.send_message(msg)
           s.quit()
           print("邮件已发送")
+          print(body[:800])
           PY

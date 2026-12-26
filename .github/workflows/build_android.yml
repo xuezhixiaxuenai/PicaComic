@@ -40,28 +40,20 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Build release APKs (universal + per ABI)
-        run: |
-          flutter build apk --release --split-per-abi || flutter build apk --release
-          flutter build apk --release
+      - name: Build release APK (arm64-v8a only)
+        run: flutter build apk --release --target-platform android-arm64
 
       - name: Collect artifacts
         run: |
           mkdir -p output
           echo "=== 所有产物 ==="
           ls -lh build/app/outputs/flutter-apk/ || true
-          # 通配收集，兼容项目自定义的 outputFileName
-          for f in build/app/outputs/flutter-apk/*.apk; do
-            [ -e "$f" ] || continue
-            name=$(basename "$f")
-            # 只留 arm64-v8a（主力机型）+ universal（老 32 位兜底）
-            # armeabi-v7a / x86_64 用不上，白占总空间（每份 ~120 MB）
-            case "$name" in
-              *arm64-v8a*) cp "$f" output/pica-comic-arm64-v8a-WebDAVSyncFix.apk ;;
-              *armeabi-v7a*|*x86_64*) echo "跳过 $name（不发布）" ;;
-              *) cp "$f" "output/pica-comic-universal-WebDAVSyncFix.apk" ;;
-            esac
-          done
+          # 只打 arm64-v8a 一个 ABI（用户的机器全是 arm64）。
+          # 不加 --split-per-abi 时输出通常是 app-release.apk，
+          # 加了会带 ABI 后缀，两种都兼容。
+          apk=$(ls build/app/outputs/flutter-apk/*arm64-v8a*.apk 2>/dev/null | head -1)
+          [ -n "$apk" ] || apk=build/app/outputs/flutter-apk/app-release.apk
+          cp "$apk" output/pica-comic-arm64-v8a-WebDAVSyncFix.apk
           echo "=== 收集结果 ==="
           ls -lh output/
 

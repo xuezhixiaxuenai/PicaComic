@@ -1,0 +1,82 @@
+name: Build Windows
+
+run-name: Build Windows (${{ github.ref_name }})
+
+permissions:
+  contents: write
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches:
+      - master
+      - upgrade-5.1.3
+
+jobs:
+  Build_Windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          # 与安卓构建保持同一版本，避免 Dart 语法/API 差异
+          flutter-version: '3.47.7'
+          channel: 'stable'
+          cache: true
+
+      - name: Flutter version
+        run: flutter --version
+
+      - name: Enable windows desktop
+        run: flutter config --enable-windows-desktop
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build Windows release
+        run: flutter build windows --release
+
+      - name: Read app version
+        id: ver
+        shell: bash
+        run: |
+          echo "version=$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
+
+      - name: Package zip
+        shell: bash
+        run: |
+          mkdir -p output
+          ls -lh build/windows/x64/runner/Release | head -20
+          python - <<'PY'
+          import pathlib, zipfile
+          root = pathlib.Path("build/windows/x64/runner/Release")
+          ver = next(l.split(":", 1)[1].strip() for l in open("pubspec.yaml", encoding="utf-8") if l.startswith("version:")).split("+")[0]
+          out = pathlib.Path("output") / ("PicaComic-%s-windows.zip" % ver)
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(root.rglob("*")):
+                  if p.is_file():
+                      z.write(p, p.relative_to(root))
+          print("wrote", out, round(out.stat().st_size / 1048576, 1), "MB")
+          PY
+          ls -lh output/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pica-comic-windows
+          path: output/*.zip
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Publish to Release (latest-build)
+        if: success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest-build
+          name: PicaComic v${{ steps.ver.outputs.version }} 最新构建
+          prerelease: true
+          overwrite_files: true
+          files: output/*.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

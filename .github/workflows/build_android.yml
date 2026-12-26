@@ -54,22 +54,28 @@ jobs:
           for f in build/app/outputs/flutter-apk/*.apk; do
             [ -e "$f" ] || continue
             name=$(basename "$f")
-            # 重命名成易懂的名字，保留原文件名做后缀
+            # 只留 arm64-v8a（主力机型）+ universal（老 32 位兜底）
+            # armeabi-v7a / x86_64 用不上，白占总空间（每份 ~120 MB）
             case "$name" in
               *arm64-v8a*) cp "$f" output/pica-comic-arm64-v8a-WebDAVSyncFix.apk ;;
-              *armeabi-v7a*) cp "$f" output/pica-comic-armeabi-v7a-WebDAVSyncFix.apk ;;
-              *x86_64*) cp "$f" output/pica-comic-x86_64-WebDAVSyncFix.apk ;;
+              *armeabi-v7a*|*x86_64*) echo "跳过 $name（不发布）" ;;
               *) cp "$f" "output/pica-comic-universal-WebDAVSyncFix.apk" ;;
             esac
           done
           echo "=== 收集结果 ==="
           ls -lh output/
 
+      - name: Read app version
+        id: ver
+        run: |
+          echo "version=$(sed -n 's/^version: //p' pubspec.yaml | cut -d+ -f1)" >> "$GITHUB_OUTPUT"
+
       - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
           name: pica-comic-apk-webdav-sync-fix
           path: output/*.apk
+          retention-days: 7
           if-no-files-found: error
 
 
@@ -78,7 +84,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-build
-          name: PicaComic 5.1.1 最新构建
+          name: PicaComic v${{ steps.ver.outputs.version }} 最新构建
           prerelease: true
           overwrite_files: true
           files: output/*.apk

@@ -55,7 +55,15 @@ class ImageManager {
 
   ImageManager._create();
 
-  final dio = logDio(BaseOptions())
+  // 图片专用 dio。必须设超时：
+  // e-hentai 的图分发到第三方 H@H 节点（*.hath.network:1521），节点不可用时
+  // 连接会挂住不返回；没有超时的话阅读器就一直转圈（用户实测：有进度条很慢，
+  // 加载到最后又不动了）。receiveTimeout 是**两次收到数据之间**的间隔，
+  // 所以慢但在传的图不会被误杀，只有真正卡死的才会中断。
+  final dio = logDio(BaseOptions(
+      connectTimeout: const Duration(seconds: 12),
+      sendTimeout: const Duration(seconds: 20),
+      receiveTimeout: const Duration(seconds: 30)))
     ..interceptors.addAll([
       CookieManagerSql(SingleInstanceCookieJar.instance!),
       CloudflareInterceptor(),
@@ -642,7 +650,7 @@ class ImageManager {
       String url, String comicId, String epId, String sourceKey) async* {
     final source = ComicSource.find(sourceKey) ??
         (throw "Unknown Comic Source $sourceKey");
-    final config = source.getImageLoadingConfig == null
+    var config = source.getImageLoadingConfig == null
         ? <String, dynamic>{}
         : await source.getImageLoadingConfig!(url, comicId, epId);
     final script = config['modifyImage'];
@@ -661,19 +669,96 @@ class ImageManager {
       loadingItems[cacheKey] = DownloadProgress(0, 1, cacheKey, "");
       var cache = await CacheManager().findCache(cacheKey);
       if (cache != null) {
-        yield DownloadProgress(
-            1, 1, cacheKey, cache, null, CacheManager().getType(cacheKey));
-        return;
+        // 0 字节的缓存是之前下载失败留下的残骸（空响应/中途断开）。
+        // 如果当成命中直接返回，图片 provider 会读到空数据抛
+        // "Empty image data"，而且**每次都会命中这个空文件**，
+        // 于是这张图就永久打不开了。这里删掉它当没命中。
+        var cacheLen = 0;
+        try {
+          final cf = File(cache);
+          if (cf.existsSync()) {
+            cacheLen = await cf.length();
+          }
+        } catch (_) {}
+        if (cacheLen > 0) {
+          yield DownloadProgress(
+              1, 1, cacheKey, cache, null, CacheManager().getType(cacheKey));
+          return;
+        }
+        try {
+          await CacheManager().delete(cacheKey);
+        } catch (_) {}
       }
       caching = await CacheManager().openWrite(cacheKey);
-      final savePath = caching.file.path;
+      // 非空别名：下面会在重试循环里重新赋值，若直接用可空的 caching，
+      // Dart 的可空提升会失效（编译报 "cannot be called on CachingFile?"）。
+      CachingFile file = caching!;
+      final savePath = file.file.path;
 
-      var res = await dio.request<ResponseBody>(config['url'] ?? url,
-          data: config['data'],
-          options: Options(
-              method: config['method'] ?? 'GET',
-              headers: config['headers'] ?? {'user-agent': webUA},
-              responseType: ResponseType.stream));
+      // 失败换节点重试。
+      //
+      // e-hentai 的图片分发到第三方 H@H 节点（*.hath.network），每次向源
+      // 请求地址可能分到不同节点；分到慢节点（实测 500 B/s）或坏节点就会
+      // 卡住不动。源为此提供了 onLoadFailed 回调（内部带 nl 参数重新请求
+      // api，通常能换到另一个节点），但 App 原来**直接把它丢掉了**，
+      // 于是只能干等着 —— 浏览器自己实现了这个重试，所以网页版正常。
+      //
+      // 实测：连续三次请求同一页，第三次返回了不同的节点路径。
+      late Response<ResponseBody> res;
+      var attempt = 0;
+      while (true) {
+        try {
+          res = await dio.request<ResponseBody>(config['url'] ?? url,
+              data: config['data'],
+              options: Options(
+                  method: config['method'] ?? 'GET',
+                  headers: config['headers'] ?? {'user-agent': webUA},
+                  responseType: ResponseType.stream));
+          // 空的 200 也要当成失败：H@H 节点对失效的 keystamp 有时就回一个
+          // 空 body，直接往下走会把空文件写进缓存，UI 弹 "Empty image data"。
+          if (res.data!.contentLength == 0) {
+            throw Exception('empty response body');
+          }
+          break;
+        } catch (e) {
+          final onLoadFailed = config['onLoadFailed'];
+          if (attempt >= 3 || onLoadFailed is! JSInvokable) {
+            rethrow;
+          }
+          attempt++;
+          dynamic next = onLoadFailed([]);
+          if (next is Future) {
+            next = await next;
+          }
+          if (next is! Map) {
+            rethrow;
+          }
+          var newConfig = Map<String, dynamic>.from(next);
+          // onLoadFailed 内部带着固定的 nl，服务端往往返回**同一个节点**
+          // （实测两次重试的 url 完全一致，于是白等）。这种情况下直接重新
+          // 向源要一次分配——不带 nl 的请求有概率分到别的节点。
+          if ((newConfig['url'] ?? url) == (config['url'] ?? url)) {
+            final loader = source.getImageLoadingConfig;
+            if (loader != null) {
+              try {
+                final fresh = await loader(url, comicId, epId);
+                if ((fresh['url'] ?? url) != (config['url'] ?? url)) {
+                  newConfig = Map<String, dynamic>.from(fresh);
+                }
+              } catch (_) {
+                // 重新分配失败就沿用原来的结果
+              }
+            }
+          }
+          config = newConfig;
+          // 丢掉这次写了一半的文件，重新开一个
+          await file.close();
+          file = await CacheManager().openWrite(cacheKey);
+          caching = file;
+          LogManager.addLog(LogLevel.info, "ImageManager",
+              "retry image ($attempt/3): ${config['url'] ?? url}");
+        }
+      }
 
       final imageData = BytesBuilder();
 
@@ -686,7 +771,7 @@ class ImageManager {
 
       await for (var data in res.data!.stream) {
         if (!shouldModifyData) {
-          await caching.writeBytes(data);
+          await file.writeBytes(data);
         }
         imageData.add(data);
         var progress = DownloadProgress(
@@ -699,6 +784,13 @@ class ImageManager {
         );
         yield progress;
         loadingItems[cacheKey] = progress;
+      }
+
+      // 收完是空的说明这个节点给了个空响应（Content-Length 缺失时前面的
+      // 检查拦不住）。直接抛出去，外层 catch 会 cancel 掉半成品，
+      // 不会把 0 字节写进缓存（否则这张图以后永远打不开）。
+      if (imageData.length == 0) {
+        throw Exception('empty image data');
       }
 
       Uint8List? result;
@@ -721,12 +813,12 @@ class ImageManager {
           data = await modifyImageWithScript(data, script as String);
         }
         result = data;
-        await caching.writeBytes(data);
+        await file.writeBytes(data);
       }
 
       var ext = script != null ? 'png' : getExt(res);
       CacheManager().setType(cacheKey, ext);
-      await caching.close();
+      await file.close();
       var length = result?.length ?? imageData.length;
       yield DownloadProgress(
         length,

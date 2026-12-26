@@ -89,6 +89,26 @@ class LogManager {
   static final List<String> _buffer = <String>[];
   static Timer? _flushTimer;
 
+  /// 是否处于「隔离区同步写盘」模式，见 [attachIsolateLogFile]。
+  static bool _syncWrite = false;
+
+  /// 让 compute() 隔离区也能落日志。
+  ///
+  /// `compute()` 起的是新 isolate，[logFile] 作为静态变量在那边仍是 null，
+  /// writeLog 开头直接 return 会把**隔离区里的每条日志静默丢弃** ——
+  /// 而 SyncMerge.mergeFavoriteDb 整个跑在 compute 回调里。
+  /// 隔离区里调用它把日志文件指过去并切到**同步写盘**（隔离区随回调销毁，
+  /// 500ms 的定时 flush 等不到）。
+  static void attachIsolateLogFile(String? path) {
+    if (path == null || path.isEmpty) return;
+    try {
+      logFile = File(path);
+      _syncWrite = true;
+    } catch (_) {
+      // 指不过去就算了：日志丢了也不该影响同步本身。
+    }
+  }
+
   static void rotateLogFile(File? file) {
     flush();
     logFile = file;
@@ -108,6 +128,13 @@ class LogManager {
 
   static void writeLog(Log log) {
     if (logFile == null) return;
+    if (_syncWrite) {
+      // 隔离区：随时可能被销毁，必须立刻落盘（定时器等不到）。
+      try {
+        logFile!.writeAsStringSync(log.toString(), mode: FileMode.append);
+      } catch (_) {}
+      return;
+    }
     _buffer.add(log.toString());
     if (log.level == LogLevel.error || _buffer.length >= 64) {
       flush();

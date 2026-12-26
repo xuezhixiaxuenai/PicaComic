@@ -32,6 +32,11 @@ set(CMAKE_CXX_FLAGS_PROFILE "${CMAKE_CXX_FLAGS_RELEASE}")
 # Use Unicode for all projects.
 add_definitions(-DUNICODE -D_UNICODE)
 
+# VS 18 / MSVC 14.52 起 <experimental/coroutine> 变成硬报错 STL1011。
+# 有些插件（如 flutter_inappwebview_windows）用自己的 apply_settings 函数、
+# 不调 APPLY_STANDARD_SETTINGS，所以在目录级统一加，子目录里的目标都会继承。
+add_compile_definitions(_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS)
+
 # Compilation settings that should be applied to most targets.
 #
 # Be cautious about adding new options here, as plugins use this function by
